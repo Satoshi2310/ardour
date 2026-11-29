@@ -1,0 +1,92 @@
+name: Build Ardour 9.10 Windows
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout Ardour
+        uses: actions/checkout@v4
+        with:
+          repository: Ardour/ardour
+          ref: 9.10
+          path: ardour
+          fetch-depth: 0
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: branch@dev
+
+      - name: Setup LLVM
+        shell: pwsh
+        run: |
+          $llvm = "$env:ProgramFiles\LLVM\bin"
+
+          if (!(Test-Path "$llvm\llvm-nm.exe")) {
+            choco install llvm -y --no-progress
+          }
+
+          "$env:ProgramFiles\LLVM\bin" |
+            Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Build dependency stack
+        shell: pwsh
+        run: |
+          $stack = "$env:USERPROFILE\src\stack"
+
+          New-Item -ItemType Directory -Force $stack | Out-Null
+
+          Invoke-WebRequest `
+            "https://gist.githubusercontent.com/x42/0e3f7bf6380c086e9ff57f8f34298172/raw/39c4179675d158720a3fcc5668dd746e4eeaba25/ardour-depxs-xmakes.lua" `
+            -OutFile "$stack\xmake.lua"
+
+          Push-Location $stack
+
+          xrepo update-repo
+          xmake f -c
+          xmake -y
+
+          Pop-Location
+
+      - name: Configure and build Ardour
+        shell: pwsh
+        working-directory: ardour
+        run: |
+          $stack = "$env:USERPROFILE\src\stack\release"
+
+          $env:PATH = "$stack\bin;$env:PATH"
+          $env:PKG_CONFIG_PATH = "$stack\lib\pkgconfig"
+
+          python waf configure `
+            --prefix=C:\ArdourMSVC `
+            --configdir=share `
+            --ptformat `
+            --dist-target=msvc `
+            --cxx17 `
+            --optimize `
+            --also-include="$stack\include" `
+            --also-libdir="$stack\lib"
+
+          python waf
+          python waf install
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ardour-9.10-Windows
+          path: C:\ArdourMSVC
