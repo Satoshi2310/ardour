@@ -13,8 +13,8 @@ jobs:
     timeout-minutes: 360
 
     env:
-      XMAKE_GLOBALDIR: ${{ runner.temp }}\xmake-global
-      STACK_DIR: ${{ runner.temp }}\src\stack
+      XMAKE_GLOBALDIR: ${{ github.workspace }}\.xmake-global
+      STACK_DIR: ${{ github.workspace }}\stack
       INSTALL_DIR: C:\ArdourMSVC
 
     steps:
