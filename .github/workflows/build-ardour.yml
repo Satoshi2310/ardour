@@ -41,22 +41,33 @@ jobs:
         with:
           xmake-version: latest
 
-      - name: Locate LLVM tools
+      - name: Locate x64 LLVM tools
         shell: pwsh
         run: |
           $vsRoot = "${env:ProgramFiles}\Microsoft Visual Studio"
-          $llvm = Get-ChildItem $vsRoot -Filter llvm-nm.exe -Recurse -ErrorAction SilentlyContinue |
+
+          $llvm = Get-ChildItem $vsRoot -Filter llvm-nm.exe -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object {
+              $_.FullName -match '\\VC\\Tools\\Llvm\\x64\\bin\\llvm-nm\.exe$'
+            } |
             Select-Object -First 1
 
           if (-not $llvm) {
-            throw "llvm-nm.exe was not found in Visual Studio."
+            throw "x64 llvm-nm.exe was not found. ARM64 LLVM binaries are intentionally excluded."
           }
 
-          $llvmDir = $llvm.Directory.FullName
-          Add-Content $env:GITHUB_PATH $llvmDir
+          if ($llvm.FullName -match '\\ARM64\\') {
+            throw "Incorrect ARM64 LLVM binary selected: $($llvm.FullName)"
+          }
 
-          Write-Host "llvm-nm: $($llvm.FullName)"
+          Add-Content $env:GITHUB_PATH $llvm.Directory.FullName
+
+          Write-Host "Selected x64 llvm-nm: $($llvm.FullName)"
           & $llvm.FullName --version
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "x64 llvm-nm.exe failed to execute."
+          }
 
       - name: Prepare dependency stack
         shell: pwsh
