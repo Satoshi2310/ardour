@@ -1,74 +1,278 @@
-      - name: Prepare dependencies
+name: Build Ardour 9.10 for Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 360
+
+    steps:
+      # 1. 获取完整 Ardour 源码（不能 shallow clone）
+      - name: Checkout Ardour
+        uses: actions/checkout@v4
+        with:
+          repository: Ardour/ardour
+          ref: 9.10
+          fetch-depth: 0
+          path: ardour
+
+      # 2. 配置 MSVC 2026
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # 3. 配置 Python
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 4. 安装 Xmake
+      - name: Setup Xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: branch@dev
+
+      # 5. 固定 Xmake 全局目录
+      - name: Set Xmake global directory
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $stack = "$env:USERPROFILE\src\stack"
-          New-Item -ItemType Directory -Force $stack | Out-Null
+          $root = Join-Path $env:RUNNER_TEMP "xmake-global"
 
-          # 固定 Xmake 全局目录
-          $env:XMAKE_GLOBALDIR = "$env:RUNNER_TEMP\xmake-global"
-          New-Item -ItemType Directory -Force $env:XMAKE_GLOBALDIR | Out-Null
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
 
-          "XMAKE_GLOBALDIR=$env:XMAKE_GLOBALDIR" |
+          $env:XMAKE_GLOBALDIR = $root
+
+          "XMAKE_GLOBALDIR=$root" |
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          # 下载 Ardour 依赖配置
+          Write-Host "XMAKE_GLOBALDIR=$root"
+
+      # 6. 安装 LLVM
+      - name: Setup LLVM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          if (!(Get-Command llvm-nm.exe -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "LLVM installation failed"
+            }
+          }
+
+          $llvmBin = "$env:ProgramFiles\LLVM\bin"
+
+          if (!(Test-Path "$llvmBin\llvm-nm.exe")) {
+            throw "llvm-nm.exe not found"
+          }
+
+          $llvmBin |
+            Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+          $env:PATH = "$llvmBin;$env:PATH"
+
+      # 7. 下载并编译第三方依赖
+      - name: Build dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $stack = Join-Path $env:USERPROFILE "src\stack"
+
+          New-Item -ItemType Directory -Force -Path $stack | Out-Null
+
+          # 获取 Ardour 官方 Windows 依赖配置
+          $dependencyScript = Join-Path $stack "xmake.lua"
+
           Invoke-WebRequest `
             -Uri "https://gist.githubusercontent.com/x42/0e3f7bf6380c086e9ff57f8f34298172/raw/39c4179675d158720a3fcc5668dd746e4eeaba25/ardour-depxs-xmakes.lua" `
-            -OutFile "$stack\xmake.lua"
+            -OutFile $dependencyScript
 
-          # 更新 Xmake 包仓库
+          # 更新 Xmake 仓库
           xrepo update-repo
+
           if ($LASTEXITCODE -ne 0) {
             throw "Xmake repository update failed"
           }
 
-          # 直接使用固定的仓库位置，不再扫描猜测路径
-          $recipe = Join-Path $env:XMAKE_GLOBALDIR `
-            ".xmake\repositories\xmake-repo\packages\r\raptor2\xmake.lua"
+          # 查找 Raptor2 软件包配置
+          # XMAKE_GLOBALDIR 已固定，不再使用错误的 USERPROFILE\.xmake 路径
+          $repositoryRoot = Join-Path `
+            $env:XMAKE_GLOBALDIR ".xmake\repositories"
 
-          if (!(Test-Path $recipe)) {
-            throw "Raptor2 recipe not found: $recipe"
+          if (!(Test-Path $repositoryRoot)) {
+            throw "Xmake repository directory not found: $repositoryRoot"
           }
 
-          # 为 Raptor2 添加 Debian 备用下载源
-          $content = [System.IO.File]::ReadAllText($recipe)
+          $recipe = Get-ChildItem `
+            -LiteralPath $repositoryRoot `
+            -Filter "xmake.lua" `
+            -File `
+            -Recurse |
+            Where-Object {
+              $_.FullName -match '[\\/]packages[\\/]r[\\/]raptor2[\\/]xmake\.lua$'
+            } |
+            Select-Object -First 1
 
-          $old = '    add_urls("https://download.librdf.org/source/raptor2-$(version).tar.gz")'
-
-          $new = @'
-              add_urls(
-                  "https://deb.debian.org/debian/pool/main/r/raptor2/raptor2_$(version).orig.tar.gz",
-                  "https://download.librdf.org/source/raptor2-$(version).tar.gz"
-              )
-          '@
-
-          if (!$content.Contains($old)) {
-            throw "Cannot find original Raptor2 URL"
+          if (!$recipe) {
+            throw "Raptor2 package recipe not found"
           }
 
-          $content = $content.Replace($old, $new.TrimEnd())
+          # 为 Raptor2 添加 Debian 镜像
+          $content = [System.IO.File]::ReadAllText($recipe.FullName)
 
-          [System.IO.File]::WriteAllText(
-            $recipe,
-            $content,
-            [System.Text.UTF8Encoding]::new($false)
-          )
+          $old = 'add_urls("https://download.librdf.org/source/raptor2-$(version).tar.gz")'
 
-          Write-Host "Raptor2 fallback mirror configured."
+          $new = 'add_urls("https://deb.debian.org/debian/pool/main/r/raptor2/raptor2_$(version).orig.tar.gz", "https://download.librdf.org/source/raptor2-$(version).tar.gz")'
 
-          # 构建全部依赖
+          if ($content.Contains($new)) {
+            Write-Host "Raptor2 mirror already configured."
+          }
+          elseif ($content.Contains($old)) {
+            $content = $content.Replace($old, $new)
+
+            [System.IO.File]::WriteAllText(
+              $recipe.FullName,
+              $content,
+              [System.Text.UTF8Encoding]::new($false)
+            )
+
+            Write-Host "Raptor2 fallback mirror configured."
+          }
+          else {
+            throw "Unable to patch Raptor2 package recipe"
+          }
+
+          # 构建依赖
           Push-Location $stack
 
-          xmake f -c
+          xmake f -c -p windows -a x64 -m release
+
           if ($LASTEXITCODE -ne 0) {
             throw "Xmake configuration failed"
           }
 
-          xmake -y
+          xmake -y -j 2
+
           if ($LASTEXITCODE -ne 0) {
-            throw "Dependency build failed"
+            throw "Dependency compilation failed"
           }
 
           Pop-Location
+
+      # 8. 配置并编译 Ardour
+      - name: Build Ardour
+        shell: pwsh
+        working-directory: ardour
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $stack = Join-Path $env:USERPROFILE "src\stack\release"
+
+          $env:PATH = "$stack\bin;$env:PATH"
+          $env:PKG_CONFIG_PATH = "$stack\lib\pkgconfig"
+
+          # 配置
+          python waf configure `
+            --prefix=C:\ArdourMSVC `
+            --configdir=share `
+            --ptformat `
+            --dist-target=msvc `
+            --cxx17 `
+            --optimize `
+            "--also-include=$stack\include" `
+            "--also-libdir=$stack\lib"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Ardour configure failed"
+          }
+
+          # 编译
+          python waf -j 2
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Ardour compilation failed"
+          }
+
+          # 安装到指定目录
+          python waf install
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Ardour installation failed"
+          }
+
+      # 9. 整理运行依赖
+      - name: Collect runtime DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $install = "C:\ArdourMSVC"
+          $stackBin = Join-Path $env:USERPROFILE "src\stack\release\bin"
+
+          $exe = Get-ChildItem `
+            -Path $install `
+            -Filter "ardour.exe" `
+            -File `
+            -Recurse |
+            Select-Object -First 1
+
+          if (!$exe) {
+            throw "ardour.exe was not found after installation"
+          }
+
+          if (!(Test-Path $stackBin)) {
+            throw "Dependency DLL directory not found: $stackBin"
+          }
+
+          $dlls = Get-ChildItem -Path $stackBin -Filter "*.dll" -File
+
+          if (!$dlls) {
+            throw "No dependency DLL files found"
+          }
+
+          Copy-Item `
+            -Path $dlls.FullName `
+            -Destination $exe.Directory.FullName `
+            -Force
+
+          Write-Host "Copied $($dlls.Count) DLL files."
+          Write-Host "Executable: $($exe.FullName)"
+
+      # 10. 压缩构建产物
+      - name: Package Ardour
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $destination = Join-Path `
+            $env:GITHUB_WORKSPACE "Ardour-9.10-Windows-x64.zip"
+
+          Compress-Archive `
+            -Path "C:\ArdourMSVC\*" `
+            -DestinationPath $destination `
+            -CompressionLevel Optimal
+
+          if (!(Test-Path $destination)) {
+            throw "Package archive was not created"
+          }
+
+      # 11. 上传构建产物
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ardour-9.10-Windows-x64
+          path: Ardour-9.10-Windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
