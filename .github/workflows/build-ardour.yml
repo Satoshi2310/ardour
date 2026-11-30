@@ -26,6 +26,43 @@ jobs:
           fetch-depth: 0
           path: ardour
 
+      - name: Apply MSVC PATH_MAX compatibility fix
+        shell: pwsh
+        run: |
+          $sourceFile = "$env:GITHUB_WORKSPACE\ardour\libs\pbd\windows_special_dirs.cc"
+
+          if (!(Test-Path $sourceFile)) {
+            throw "windows_special_dirs.cc was not found."
+          }
+
+          $content = [System.IO.File]::ReadAllText($sourceFile)
+
+          $anchor = "#include <glibmm.h>"
+          $define = "#define PATH_MAX _MAX_PATH"
+
+          if ($content.Contains($define)) {
+            Write-Host "PATH_MAX compatibility fix already exists."
+          }
+          else {
+            if (!$content.Contains($anchor)) {
+              throw "Could not find the expected include position in windows_special_dirs.cc."
+            }
+
+            $replacement = "#include <glibmm.h>`r`n`r`n#ifdef COMPILER_MSVC`r`n#include <stdlib.h>`r`n#ifndef PATH_MAX`r`n#define PATH_MAX _MAX_PATH`r`n#endif`r`n#endif"
+
+            $content = $content.Replace($anchor, $replacement)
+
+            [System.IO.File]::WriteAllText(
+              $sourceFile,
+              $content,
+              [System.Text.UTF8Encoding]::new($false)
+            )
+
+            Write-Host "Applied PATH_MAX -> _MAX_PATH for MSVC."
+          }
+
+          Get-Content $sourceFile | Select-String -Pattern "stdlib.h|PATH_MAX"
+
       - name: Set up MSVC 2026
         uses: ilammy/msvc-dev-cmd@v1
         with:
