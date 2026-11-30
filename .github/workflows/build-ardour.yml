@@ -53,11 +53,7 @@ jobs:
             Select-Object -First 1
 
           if (-not $llvm) {
-            throw "x64 llvm-nm.exe was not found. ARM64 LLVM binaries are intentionally excluded."
-          }
-
-          if ($llvm.FullName -match '\\ARM64\\') {
-            throw "Incorrect ARM64 LLVM binary selected: $($llvm.FullName)"
+            throw "x64 llvm-nm.exe was not found."
           }
 
           Add-Content $env:GITHUB_PATH $llvm.Directory.FullName
@@ -157,10 +153,10 @@ jobs:
         run: |
           Set-Location $env:STACK_DIR
 
-          xmake collect_deps -y
+          xmake build -y collect_deps
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Xmake dependency collection failed."
+            throw "Xmake collect_deps target failed."
           }
 
           if (!(Test-Path "$env:STACK_DIR\release\lib\pkgconfig")) {
